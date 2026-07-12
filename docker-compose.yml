@@ -1,0 +1,13 @@
+services:
+  scdownload:
+    build: .
+    container_name: scdownload
+    ports:
+      - "8080:8080"
+    volumes:
+      # App data: artist list, download history, auth token, download archive
+      - ./data:/app/data
+      # Where the music goes - point this at an existing library if you like,
+      # songs already in it (including subfolders) are never downloaded twice
+      - ./output:/app/output
+    restart: unless-stopped

@@ -1,0 +1,280 @@
+"""NiceGUI front end for the SoundCloud downloader."""
+import asyncio
+
+from nicegui import app, run, ui
+
+import downloader
+import storage
+
+storage.init()
+
+SCHEDULE_HOURS = 12
+
+GRADIENT_TEXT = ('background: linear-gradient(to right, #ff8800, #ff3300); '
+                 '-webkit-background-clip: text; -webkit-text-fill-color: transparent;')
+INNER_CARD = 'w-full no-shadow border-[2px] rounded-xl'
+INNER_BORDER = 'border-color: #ff3300;'
+ROW_DIVIDER = 'border-bottom: 1px solid rgba(255, 51, 0, 0.4);'
+
+download_buttons = []
+
+
+def set_download_buttons(enabled):
+    for button in download_buttons:
+        if enabled:
+            button.enable()
+        else:
+            button.disable()
+
+
+async def confirm(message, button_text='Delete'):
+    with ui.dialog() as dialog, ui.card().classes('border-[2px] rounded-xl').style(INNER_BORDER):
+        ui.label(message).classes('break-words')
+        with ui.row().classes('w-full justify-end gap-2'):
+            ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
+            ui.button(button_text, on_click=lambda: dialog.submit(True), color='secondary')
+    return await dialog
+
+
+def notify_auth_failure():
+    ui.notify('SoundCloud rejected your auth token - it has probably expired. '
+              'Save a fresh one in the account section.', color='negative', timeout=10000)
+
+
+# --- handlers ---
+
+async def on_add_artist(artist_input):
+    text = (artist_input.value or '').strip()
+    if not text:
+        ui.notify('Please enter an artist name or profile link', color='negative')
+        return
+    artist = await run.io_bound(downloader.extract_artist, text)
+    if not artist:
+        ui.notify('Could not find an artist in that text', color='negative')
+        return
+    storage.add_artist(artist)
+    artist_input.set_value(None)
+    artist_grid.refresh()
+
+
+async def on_delete_artist(artist):
+    if await confirm(f'Remove "{artist}" from the artist list?', 'Remove'):
+        storage.remove_artist(artist)
+        artist_grid.refresh()
+
+
+async def on_download_all():
+    if not storage.read_artists():
+        ui.notify('The artist list is empty', color='negative')
+        return
+    if not downloader.try_acquire():
+        ui.notify('A download is already in progress', color='warning')
+        return
+    try:
+        auth_failed = await run.io_bound(downloader.download_all_artists)
+        if auth_failed:
+            notify_auth_failure()
+        file_list.refresh()
+        ui.notify('Artist downloads finished', color='positive')
+    finally:
+        downloader.release()
+
+
+async def on_download_song(link_input):
+    text = (link_input.value or '').strip()
+    if not text:
+        ui.notify('Please enter a link', color='negative')
+        return
+    if not downloader.try_acquire():
+        ui.notify('A download is already in progress', color='warning')
+        return
+    try:
+        ok, auth_failed = await run.io_bound(downloader.download_single, text)
+        file_list.refresh()
+        if auth_failed:
+            notify_auth_failure()
+        if ok:
+            ui.notify('Download complete', color='positive')
+            link_input.set_value(None)
+        else:
+            ui.notify('Download failed - check the console for details', color='negative')
+    finally:
+        downloader.release()
+
+
+# --- scheduled artist downloads (runs server-side, no browser needed) ---
+
+async def scheduled_download_loop():
+    while True:
+        await asyncio.sleep(SCHEDULE_HOURS * 3600)
+        if not storage.read_artists():
+            continue
+        if not downloader.try_acquire():
+            continue  # a manual download is running; next cycle will catch up
+        try:
+            print('Running scheduled artist list download')
+            await run.io_bound(downloader.download_all_artists)
+        finally:
+            downloader.release()
+
+
+app.on_startup(lambda: asyncio.create_task(scheduled_download_loop()))
+
+
+async def on_remove_download(entry):
+    if await confirm(f'Delete "{entry.get("file", "?")}" and allow it to be downloaded again?'):
+        storage.delete_download(entry)
+        file_list.refresh()
+        ui.notify('Removed - the song can be downloaded again', color='positive')
+
+
+def on_save_token(token_input):
+    token = (token_input.value or '').strip()
+    if not token:
+        ui.notify('Please paste a token first', color='negative')
+        return
+    storage.save_token(token)
+    token_input.set_value(None)
+    token_status.refresh()
+    ui.notify('Token saved - downloads will now use your account', color='positive')
+
+
+def on_clear_token():
+    storage.delete_token()
+    token_status.refresh()
+    ui.notify('Token removed', color='positive')
+
+
+# --- refreshable sections ---
+
+@ui.refreshable
+def artist_grid():
+    artists = storage.read_artists()
+    with ui.column().classes('w-full gap-0'):
+        if not artists:
+            ui.label('No artists yet').classes('py-2 opacity-60')
+        for artist in artists:
+            with ui.row().classes('w-full items-center flex-nowrap gap-2 py-1').style(ROW_DIVIDER):
+                ui.label(artist).classes('flex-grow min-w-0 truncate')
+                ui.button(icon='delete', on_click=lambda artist=artist: on_delete_artist(artist)) \
+                    .props('flat round dense color=secondary')
+
+
+@ui.refreshable
+def token_status():
+    if storage.read_token():
+        with ui.row().classes('items-center gap-1'):
+            ui.icon('check_circle', color='positive')
+            ui.label('Token saved - downloads use your account (original quality when available)')
+    else:
+        with ui.row().classes('items-center gap-1'):
+            ui.icon('info', color='warning')
+            ui.label('No token saved - downloads work fine, but original-quality files are unavailable')
+
+
+@ui.refreshable
+def file_list():
+    history = storage.read_history()
+    with ui.scroll_area().classes('w-full h-[50vh]'):
+        if not history:
+            ui.label('Nothing downloaded yet').classes('py-2 opacity-60')
+        for entry in reversed(history):
+            with ui.row().classes('w-full items-center flex-nowrap gap-2 py-2 pr-2').style(ROW_DIVIDER):
+                with ui.column().classes('flex-grow min-w-0 gap-0'):
+                    ui.label(entry.get('file', '?')).classes('w-full break-words')
+                    with ui.row().classes('items-center flex-nowrap gap-2'):
+                        ui.label(entry.get('source', '?')).classes('text-xs whitespace-nowrap') \
+                            .style('color: #ff8800;')
+                        ui.label(entry.get('time', '')).classes('text-xs whitespace-nowrap opacity-60')
+                ui.button(icon='delete', on_click=lambda entry=entry: on_remove_download(entry)) \
+                    .props('flat round dense color=secondary')
+
+
+# --- page layout ---
+
+ui.colors(primary='#ff8800', secondary='#ff3300', accent='#ff3300')
+
+ui.query('.nicegui-content').classes('p-2 sm:p-4')
+
+with ui.card().classes('w-full max-w-5xl mx-auto border-[2px] rounded-xl p-3 sm:p-6') \
+        .style('border-color: #ff8800; box-shadow: 0px 0px 6px #ff8800;'):
+    ui.label('Soundcloud Downloader') \
+        .classes('w-full text-center text-3xl sm:text-4xl font-bold mb-2') \
+        .style(GRADIENT_TEXT)
+
+    with ui.grid().classes('w-full gap-3 sm:gap-4 grid-cols-1 lg:grid-cols-2 items-start'):
+        with ui.card().classes(INNER_CARD).style(INNER_BORDER):
+            ui.label('Artist List').classes('text-2xl font-bold').style(GRADIENT_TEXT)
+            artist_grid()
+            with ui.row().classes('w-full items-center flex-nowrap gap-2'):
+                artist_input = ui.input('Add artist').classes('flex-grow min-w-0').props('dense outlined')
+                ui.button(icon='add', on_click=lambda: on_add_artist(artist_input)).props('round dense')
+            download_buttons.append(
+                ui.button('Download all artists', icon='download', on_click=on_download_all).classes('w-full'))
+            ui.label(f'New songs are also downloaded automatically every {SCHEDULE_HOURS} hours') \
+                .classes('text-xs opacity-60')
+
+        with ui.column().classes('w-full gap-2'):
+            with ui.card().classes(INNER_CARD).style(INNER_BORDER):
+                ui.label('Single Download').classes('text-2xl font-bold').style(GRADIENT_TEXT)
+                song_link = ui.input('Soundcloud Link').classes('w-full').props('dense outlined')
+                download_buttons.append(
+                    ui.button('Download', icon='download',
+                              on_click=lambda: on_download_song(song_link)).classes('w-full'))
+            with ui.column().classes('w-full gap-1 px-1') as progress_area:
+                progress_label = ui.label('').classes('text-sm')
+                progress_bar = ui.linear_progress(value=0, show_value=False, size='12px') \
+                    .props('rounded instant-feedback')
+            progress_area.visible = False
+
+    with ui.card().classes(INNER_CARD + ' mt-3 sm:mt-4').style(INNER_BORDER):
+        with ui.row().classes('w-full items-center justify-between flex-nowrap'):
+            ui.label('Download History').classes('text-2xl font-bold').style(GRADIENT_TEXT)
+            ui.button(icon='refresh', on_click=lambda: file_list.refresh()).props('flat round dense')
+        file_list()
+
+    with ui.card().classes(INNER_CARD + ' mt-3 sm:mt-4').style(INNER_BORDER):
+        ui.label('SoundCloud Account (optional)').classes('text-2xl font-bold').style(GRADIENT_TEXT)
+        token_status()
+        with ui.row().classes('w-full items-center flex-nowrap gap-2'):
+            token_input = ui.input('Auth token', password=True, password_toggle_button=True) \
+                .classes('flex-grow min-w-0').props('dense outlined')
+            ui.button('Save', on_click=lambda: on_save_token(token_input)).props('dense')
+            ui.button('Remove', on_click=on_clear_token).props('dense flat color=secondary')
+        with ui.expansion('How do I get my auth token?', icon='help_outline').classes('w-full'):
+            ui.markdown(
+                'Adding your SoundCloud auth token lets scdl download the **original uploaded file** '
+                '(e.g. lossless WAV/FLAC) when the artist allows it, and also lets you download '
+                'your private tracks and playlists.\n\n'
+                '1. Open [soundcloud.com](https://soundcloud.com) in your browser and **log in**\n'
+                '2. Press **F12** to open developer tools\n'
+                '3. Go to the **Application** tab (Chrome/Edge) or **Storage** tab (Firefox)\n'
+                '4. In the left sidebar expand **Cookies** and select `https://soundcloud.com`\n'
+                '5. Find the cookie named **`oauth_token`** and copy its **value** '
+                '(it looks like `2-123456-123456789-AbCdEfGhIjKlMn`)\n'
+                '6. Paste it in the field above and press **Save**\n\n'
+                '*The token is stored in plain text in `data/auth_token.txt`, so only use this on '
+                'a machine you trust. If you log out of SoundCloud in the browser the token stops working '
+                'and you will need to repeat these steps.*'
+            )
+
+_seen_history_version = 0
+
+
+def poll_download_state():
+    """Keep the progress bar, buttons, and history in sync with the downloader."""
+    global _seen_history_version
+    state = downloader.progress
+    progress_area.visible = state['active']
+    if state['active']:
+        progress_label.set_text(state['label'])
+        progress_bar.set_value(round(state['value'], 3))
+    set_download_buttons(not downloader.is_downloading)
+    if _seen_history_version != downloader.history_version:
+        _seen_history_version = downloader.history_version
+        file_list.refresh()
+
+
+ui.timer(0.3, poll_download_state)
+
+ui.run(dark=True, title='Soundcloud Downloader')

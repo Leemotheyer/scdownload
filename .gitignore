@@ -1,0 +1,13 @@
+# downloaded music
+output/
+
+# app data (artist list, history, auth token)
+data/
+
+# legacy data files
+artist_list.txt
+download_history.txt
+auth_token.txt
+
+__pycache__/
+*.pyc

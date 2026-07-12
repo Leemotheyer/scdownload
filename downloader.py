@@ -251,7 +251,8 @@ def download_all_artists():
         for index, artist in enumerate(artists):
             progress['label'] = f'Downloading {artist} ({index + 1}/{total})'
             progress['value'] = index / total
-            _, auth_failed = run_scdl(['-l', f'https://soundcloud.com/{artist}', '-a'], artist,
+            # -t: only the artist's own uploads, no reposts
+            _, auth_failed = run_scdl(['-l', f'https://soundcloud.com/{artist}', '-t'], artist,
                                       progress_base=index / total, progress_span=1 / total)
             any_auth_failed = any_auth_failed or auth_failed
         progress['value'] = 1.0

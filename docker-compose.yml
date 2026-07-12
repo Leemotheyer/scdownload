@@ -1,6 +1,8 @@
 services:
   scdownload:
-    build: .
+    image: ghcr.io/leemotheyer/scdownload:latest
+    # or build from source instead:
+    # build: .
     container_name: scdownload
     ports:
       - "8080:8080"

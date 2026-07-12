@@ -23,6 +23,14 @@ A small self-hosted web UI (built with [NiceGUI](https://nicegui.io)) around
 
 ## Running with Docker (recommended)
 
+A prebuilt image (amd64 + arm64) is published to GitHub Container Registry on every commit:
+
+```bash
+docker pull ghcr.io/leemotheyer/scdownload:latest
+```
+
+Or just use the included compose file:
+
 ```bash
 docker compose up -d
 ```

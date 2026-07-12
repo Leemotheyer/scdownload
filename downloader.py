@@ -100,6 +100,32 @@ def _stem(path):
     return os.path.splitext(os.path.basename(path))[0].strip().casefold()
 
 
+def _strip_album_prefix(rel_path):
+    """Remove a redundant album name from a playlist track's filename.
+
+    Some artists title album tracks "ALBUM_song title"; since the album already
+    is the folder name, "NIGHTLIGHT/artist - NIGHTLIGHT_song.m4a" becomes
+    "NIGHTLIGHT/artist - song.m4a". Returns the (possibly unchanged) relative path.
+    """
+    folder = os.path.dirname(rel_path)
+    if not folder:
+        return rel_path
+    album = re.escape(os.path.basename(folder))
+    name = os.path.basename(rel_path)
+    stem, ext = os.path.splitext(name)
+    separator = r'[ _\-:]+'
+    # album prefix at the start of the name, or right after the "uploader - " part
+    match = re.match(rf'(?i)^{album}{separator}(.+)$', stem)
+    if match:
+        new_stem = match.group(1)
+    else:
+        match = re.match(rf'(?i)^(.+? - ){album}{separator}(.+)$', stem)
+        if not match:
+            return rel_path
+        new_stem = match.group(1) + match.group(2)
+    return os.path.join(folder, new_stem + ext)
+
+
 def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
     """Run scdl, log new files to the history, and detect auth-token failures.
 
@@ -111,11 +137,12 @@ def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
     slice of the progress bar. Returns (success, auth_failed).
     """
     global history_version
-    # pin the file name format so it doesn't depend on the local scdl config
+    # pin the file name formats so they don't depend on the local scdl config
     # (scdl 3's default config prefixes the track id, e.g. "[580282875] artist - title")
     command = ['scdl', *args, '-c', '--extract-artist', '--path', storage.OUTPUT_DIR,
                '--download-archive', storage.ARCHIVE_FILE,
-               '--name-format', '%(uploader)s - %(title)s.%(ext)s']
+               '--name-format', '%(uploader)s - %(title)s.%(ext)s',
+               '--playlist-name-format', '%(uploader)s - %(title)s.%(ext)s']
     token = storage.read_token()
     if token:
         command += ['--auth-token', token]
@@ -166,6 +193,14 @@ def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
     entries = []
     timestamp = datetime.now().strftime('%Y-%m-%d %H:%M')
     for name in sorted(new_files):
+        track_id = track_ids.get(_stem(name))
+        clean_name = _strip_album_prefix(name)
+        if clean_name != name:
+            destination = os.path.join(storage.OUTPUT_DIR, clean_name)
+            if not os.path.exists(destination):
+                os.rename(os.path.join(storage.OUTPUT_DIR, name), destination)
+                print(f'Renamed "{name}" -> "{clean_name}"')
+                name = clean_name
         if _stem(name) in stems_before:
             # the song already exists elsewhere in the library; drop the fresh copy
             # (its archive entry remains, so it won't be downloaded again)
@@ -173,7 +208,7 @@ def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
             _remove_download_artifacts(name)
             continue
         entries.append({'time': timestamp, 'source': source, 'file': name,
-                        'id': track_ids.get(_stem(name))})
+                        'id': track_id})
     if entries:
         storage.append_history(entries)
         history_version += 1

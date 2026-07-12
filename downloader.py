@@ -111,8 +111,11 @@ def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
     slice of the progress bar. Returns (success, auth_failed).
     """
     global history_version
+    # pin the file name format so it doesn't depend on the local scdl config
+    # (scdl 3's default config prefixes the track id, e.g. "[580282875] artist - title")
     command = ['scdl', *args, '-c', '--extract-artist', '--path', storage.OUTPUT_DIR,
-               '--download-archive', storage.ARCHIVE_FILE]
+               '--download-archive', storage.ARCHIVE_FILE,
+               '--name-format', '%(uploader)s - %(title)s.%(ext)s']
     token = storage.read_token()
     if token:
         command += ['--auth-token', token]

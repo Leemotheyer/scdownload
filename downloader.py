@@ -233,11 +233,6 @@ def _remove_download_artifacts(name):
     _remove_sidecar_covers(name)
 
 
-def _sidecar_cover_path(name):
-    """Path for the cover image saved next to an audio file."""
-    return os.path.splitext(os.path.join(storage.OUTPUT_DIR, name))[0] + '.jpg'
-
-
 def _remove_sidecar_covers(name):
     base = os.path.splitext(os.path.join(storage.OUTPUT_DIR, name))[0]
     for ext in ('.jpg', '.jpeg', '.png'):
@@ -318,12 +313,6 @@ def _embed_cover(path, data, fmt):
         audio.save()
 
 
-def _write_sidecar_cover(name, data):
-    sidecar = _sidecar_cover_path(name)
-    with open(sidecar, 'wb') as file:
-        file.write(data)
-
-
 def _cover_from_sidecar(name):
     """Use a leftover thumbnail next to the audio file, if scdl left one."""
     base = os.path.splitext(os.path.join(storage.OUTPUT_DIR, name))[0]
@@ -365,26 +354,28 @@ def _download_cover(track_id):
 
 
 def _ensure_cover_art(name, track_id=None):
-    """Embed cover art when missing and always save cover.jpg next to the audio file."""
+    """Embed cover art in the audio file when scdl did not, and remove leftover thumbnails."""
     path = os.path.join(storage.OUTPUT_DIR, name)
     if not os.path.exists(path):
         return
 
-    cover = _read_embedded_cover(path)
-    if not cover:
-        cover = _cover_from_sidecar(name)
+    if _read_embedded_cover(path):
+        _remove_sidecar_covers(name)
+        return
+
+    cover = _cover_from_sidecar(name)
     if not cover and track_id:
         cover = _download_cover(track_id)
     if not cover:
+        _remove_sidecar_covers(name)
         return
 
     data, fmt = cover
-    if not _read_embedded_cover(path):
-        try:
-            _embed_cover(path, data, fmt)
-        except Exception as err:
-            print(f'Could not embed cover art for "{name}": {err}')
-    _write_sidecar_cover(name, data)
+    try:
+        _embed_cover(path, data, fmt)
+    except Exception as err:
+        print(f'Could not embed cover art for "{name}": {err}')
+    _remove_sidecar_covers(name)
 
 
 def download_single(text):

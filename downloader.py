@@ -10,7 +10,7 @@ from datetime import datetime
 import mutagen
 import requests
 from mutagen.flac import Picture
-from mutagen.id3 import APIC, ID3, ID3NoHeaderError
+from mutagen.id3 import APIC, ID3, ID3NoHeaderError, Encoding, PictureType
 from mutagen.mp4 import MP4, MP4Cover
 from yt_dlp import YoutubeDL
 
@@ -344,12 +344,35 @@ def _read_embedded_cover(path):
     return None
 
 
+def _cover_art_needs_update(path, data, fmt):
+    """True if cover bytes or tag framing should be rewritten for Jellyfin."""
+    if _cover_needs_resize(data, fmt):
+        return True
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.mp3':
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            return True
+        apic_frames = [frame for frame in tags.values() if isinstance(frame, APIC)]
+        if len(apic_frames) != 1:
+            return True
+        frame = apic_frames[0]
+        if frame.desc != 'Cover' or frame.mime != 'image/jpeg':
+            return True
+        if frame.type != PictureType.COVER_FRONT:
+            return True
+    return False
+
+
 def _embed_cover(path, data, fmt):
+    """Write cover art using the same payload style as Jellyfin-friendly MP3 tags."""
+    if fmt != 'jpeg':
+        data, fmt = _resize_cover(data, fmt)
     ext = os.path.splitext(path)[1].lower()
     if ext == '.m4a':
         audio = MP4(path)
-        image_format = MP4Cover.FORMAT_JPEG if fmt == 'jpeg' else MP4Cover.FORMAT_PNG
-        audio['covr'] = [MP4Cover(data, imageformat=image_format)]
+        audio['covr'] = [MP4Cover(data, imageformat=MP4Cover.FORMAT_JPEG)]
         audio.save()
         return
     if ext in ('.mp3', '.wav', '.aiff'):
@@ -359,10 +382,10 @@ def _embed_cover(path, data, fmt):
             tags = ID3()
         tags.delall('APIC')
         tags.add(APIC(
-            encoding=3,
-            mime=f'image/{fmt}',
-            type=3,
-            desc='Cover (front)',
+            encoding=Encoding.UTF16,
+            mime='image/jpeg',
+            type=PictureType.COVER_FRONT,
+            desc='Cover',
             data=data,
         ))
         tags.save(path)
@@ -371,8 +394,9 @@ def _embed_cover(path, data, fmt):
         audio = mutagen.File(path)
         pic = Picture()
         pic.data = data
-        pic.mime = f'image/{fmt}'
-        pic.type = 3
+        pic.mime = 'image/jpeg'
+        pic.type = PictureType.COVER_FRONT
+        pic.desc = 'Cover'
         audio.clear_pictures()
         audio.add_picture(pic)
         audio.save()
@@ -435,8 +459,9 @@ def _ensure_cover_art(name, track_id=None):
 
     embedded = _read_embedded_cover(path)
     if embedded:
-        data, fmt = _normalize_cover(*embedded)
-        if data != embedded[0]:
+        raw_data, raw_fmt = embedded
+        data, fmt = _normalize_cover(raw_data, raw_fmt)
+        if raw_data != data or _cover_art_needs_update(path, raw_data, raw_fmt):
             try:
                 _embed_cover(path, data, fmt)
             except Exception as err:

@@ -5,7 +5,12 @@ import subprocess
 import sys
 from datetime import datetime
 
+import mutagen
 import requests
+from mutagen.flac import Picture
+from mutagen.id3 import APIC, ID3, ID3NoHeaderError
+from mutagen.mp4 import MP4, MP4Cover
+from yt_dlp import YoutubeDL
 
 import storage
 
@@ -139,10 +144,11 @@ def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
     global history_version
     # pin the file name formats so they don't depend on the local scdl config
     # (scdl 3's default config prefixes the track id, e.g. "[580282875] artist - title")
-    command = ['scdl', *args, '-c', '--extract-artist', '--path', storage.OUTPUT_DIR,
+    command = ['scdl', *args, '-c', '--extract-artist', '--original-art', '--path', storage.OUTPUT_DIR,
                '--download-archive', storage.ARCHIVE_FILE,
                '--name-format', '%(uploader)s - %(title)s.%(ext)s',
-               '--playlist-name-format', '%(uploader)s - %(title)s.%(ext)s']
+               '--playlist-name-format', '%(uploader)s - %(title)s.%(ext)s',
+               '--yt-dlp-args', '--convert-thumbnails jpg']
     token = storage.read_token()
     if token:
         command += ['--auth-token', token]
@@ -207,6 +213,7 @@ def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
             print(f'Skipping duplicate already in library: {name}')
             _remove_download_artifacts(name)
             continue
+        _ensure_cover_art(name, track_id)
         entries.append({'time': timestamp, 'source': source, 'file': name,
                         'id': track_id})
     if entries:
@@ -223,10 +230,161 @@ def _remove_download_artifacts(name):
     path = os.path.join(storage.OUTPUT_DIR, name)
     if os.path.exists(path):
         os.remove(path)
-    base = os.path.splitext(path)[0]
+    _remove_sidecar_covers(name)
+
+
+def _sidecar_cover_path(name):
+    """Path for the cover image saved next to an audio file."""
+    return os.path.splitext(os.path.join(storage.OUTPUT_DIR, name))[0] + '.jpg'
+
+
+def _remove_sidecar_covers(name):
+    base = os.path.splitext(os.path.join(storage.OUTPUT_DIR, name))[0]
     for ext in ('.jpg', '.jpeg', '.png'):
-        if os.path.exists(base + ext):
-            os.remove(base + ext)
+        sidecar = base + ext
+        if os.path.exists(sidecar):
+            os.remove(sidecar)
+
+
+def _image_format(data):
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'jpeg'
+    if data.startswith(b'\x89PNG'):
+        return 'png'
+    return None
+
+
+def _read_embedded_cover(path):
+    """Return (image_bytes, 'jpeg'|'png') if the audio file has cover art."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.m4a':
+        audio = MP4(path)
+        if not audio.tags or 'covr' not in audio.tags:
+            return None
+        cover = audio.tags['covr'][0]
+        fmt = 'jpeg' if cover.imageformat == MP4Cover.FORMAT_JPEG else 'png'
+        return bytes(cover), fmt
+    if ext in ('.mp3', '.wav', '.aiff'):
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            return None
+        for frame in tags.values():
+            if isinstance(frame, APIC):
+                fmt = 'jpeg' if frame.mime.endswith('jpeg') else 'png'
+                return frame.data, fmt
+        return None
+    if ext in ('.flac', '.ogg', '.opus'):
+        audio = mutagen.File(path)
+        if audio is None or not getattr(audio, 'pictures', None):
+            return None
+        pic = audio.pictures[0]
+        fmt = 'jpeg' if 'jpeg' in pic.mime else 'png'
+        return pic.data, fmt
+    return None
+
+
+def _embed_cover(path, data, fmt):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.m4a':
+        audio = MP4(path)
+        image_format = MP4Cover.FORMAT_JPEG if fmt == 'jpeg' else MP4Cover.FORMAT_PNG
+        audio['covr'] = [MP4Cover(data, imageformat=image_format)]
+        audio.save()
+        return
+    if ext in ('.mp3', '.wav', '.aiff'):
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            tags = ID3()
+        tags.delall('APIC')
+        tags.add(APIC(
+            encoding=3,
+            mime=f'image/{fmt}',
+            type=3,
+            desc='Cover (front)',
+            data=data,
+        ))
+        tags.save(path)
+        return
+    if ext == '.flac':
+        audio = mutagen.File(path)
+        pic = Picture()
+        pic.data = data
+        pic.mime = f'image/{fmt}'
+        pic.type = 3
+        audio.clear_pictures()
+        audio.add_picture(pic)
+        audio.save()
+
+
+def _write_sidecar_cover(name, data):
+    sidecar = _sidecar_cover_path(name)
+    with open(sidecar, 'wb') as file:
+        file.write(data)
+
+
+def _cover_from_sidecar(name):
+    """Use a leftover thumbnail next to the audio file, if scdl left one."""
+    base = os.path.splitext(os.path.join(storage.OUTPUT_DIR, name))[0]
+    for ext in ('.jpg', '.jpeg', '.png'):
+        sidecar = base + ext
+        if os.path.exists(sidecar):
+            with open(sidecar, 'rb') as file:
+                data = file.read()
+            fmt = _image_format(data)
+            if fmt:
+                return data, fmt
+    return None
+
+
+def _download_cover(track_id):
+    """Fetch cover art for a SoundCloud track id."""
+    url = f'https://api.soundcloud.com/tracks/{track_id}'
+    params = {'quiet': True, 'no_warnings': True}
+    token = storage.read_token()
+    if token:
+        params['username'] = 'oauth'
+        params['password'] = token
+    with YoutubeDL(params) as ydl:
+        info = ydl.extract_info(url, download=False)
+    thumb_url = info.get('thumbnail')
+    if not thumb_url:
+        for thumb in reversed(info.get('thumbnails') or []):
+            thumb_url = thumb.get('url')
+            if thumb_url:
+                break
+    if not thumb_url:
+        return None
+    response = requests.get(thumb_url, timeout=30)
+    response.raise_for_status()
+    fmt = _image_format(response.content)
+    if not fmt:
+        return None
+    return response.content, fmt
+
+
+def _ensure_cover_art(name, track_id=None):
+    """Embed cover art when missing and always save cover.jpg next to the audio file."""
+    path = os.path.join(storage.OUTPUT_DIR, name)
+    if not os.path.exists(path):
+        return
+
+    cover = _read_embedded_cover(path)
+    if not cover:
+        cover = _cover_from_sidecar(name)
+    if not cover and track_id:
+        cover = _download_cover(track_id)
+    if not cover:
+        return
+
+    data, fmt = cover
+    if not _read_embedded_cover(path):
+        try:
+            _embed_cover(path, data, fmt)
+        except Exception as err:
+            print(f'Could not embed cover art for "{name}": {err}')
+    _write_sidecar_cover(name, data)
 
 
 def download_single(text):

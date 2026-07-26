@@ -97,6 +97,11 @@ def delete_download(entry):
         file_path = os.path.join(OUTPUT_DIR, entry['file'])
         if os.path.exists(file_path):
             os.remove(file_path)
+        base = os.path.splitext(file_path)[0]
+        for ext in ('.jpg', '.jpeg', '.png'):
+            sidecar = base + ext
+            if os.path.exists(sidecar):
+                os.remove(sidecar)
     if entry.get('id'):
         remove_from_archive(entry['id'])
     remaining = [e for e in read_history() if e != entry]

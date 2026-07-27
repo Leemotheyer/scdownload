@@ -121,11 +121,41 @@ async def scheduled_download_loop():
 app.on_startup(lambda: asyncio.create_task(scheduled_download_loop()))
 
 
+async def confirm_remove_download(filename):
+    """Ask whether to remove a download; returns None (cancel), False (allow re-download), or True (blocked)."""
+    with ui.dialog() as dialog, ui.card().classes('border-[2px] rounded-xl').style(INNER_BORDER):
+        ui.label(f'Remove "{filename}"?').classes('break-words')
+        dont_download_again = ui.checkbox("Don't download again")
+        with ui.row().classes('w-full justify-end gap-2'):
+            ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat')
+            ui.button('Remove', on_click=lambda: dialog.submit(dont_download_again.value),
+                      color='secondary')
+    return await dialog
+
+
 async def on_remove_download(entry):
-    if await confirm(f'Delete "{entry.get("file", "?")}" and allow it to be downloaded again?'):
-        storage.delete_download(entry)
+    filename = entry.get('file', '?')
+    choice = await confirm_remove_download(filename)
+    if choice is None:
+        return
+    if choice:
+        await run.io_bound(storage.block_download, entry)
+        file_list.refresh()
+        ui.notify('File removed - this song will not be downloaded again', color='positive')
+    else:
+        await run.io_bound(storage.delete_download, entry)
         file_list.refresh()
         ui.notify('Removed - the song can be downloaded again', color='positive')
+
+
+async def on_purge_history(entry):
+    filename = entry.get('file', '?')
+    if await confirm(
+            f'Remove "{filename}" from history and allow downloading it again?',
+            'Remove from history'):
+        await run.io_bound(storage.purge_history_entry, entry)
+        file_list.refresh()
+        ui.notify('Removed from history - the song can be downloaded again', color='positive')
 
 
 def on_save_token(token_input):
@@ -179,15 +209,24 @@ def file_list():
         if not history:
             ui.label('Nothing downloaded yet').classes('py-2 opacity-60')
         for entry in reversed(history):
+            blocked = entry.get('blocked')
             with ui.row().classes('w-full items-center flex-nowrap gap-2 py-2 pr-2').style(ROW_DIVIDER):
                 with ui.column().classes('flex-grow min-w-0 gap-0'):
-                    ui.label(entry.get('file', '?')).classes('w-full break-words')
+                    label_classes = 'w-full break-words'
+                    if blocked:
+                        label_classes += ' line-through opacity-50'
+                    ui.label(entry.get('file', '?')).classes(label_classes)
                     with ui.row().classes('items-center flex-nowrap gap-2'):
                         ui.label(entry.get('source', '?')).classes('text-xs whitespace-nowrap') \
                             .style('color: #ff8800;')
                         ui.label(entry.get('time', '')).classes('text-xs whitespace-nowrap opacity-60')
-                ui.button(icon='delete', on_click=lambda entry=entry: on_remove_download(entry)) \
-                    .props('flat round dense color=secondary')
+                if blocked:
+                    ui.button(icon='undo', on_click=lambda entry=entry: on_purge_history(entry)) \
+                        .props('flat round dense color=secondary') \
+                        .tooltip('Remove from history and allow download again')
+                else:
+                    ui.button(icon='delete', on_click=lambda entry=entry: on_remove_download(entry)) \
+                        .props('flat round dense color=secondary')
 
 
 # --- page layout ---

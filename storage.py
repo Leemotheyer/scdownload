@@ -90,19 +90,56 @@ def append_history(entries):
             file.write(json.dumps(entry, ensure_ascii=False) + '\n')
 
 
+def _entry_key(entry):
+    return (entry.get('id'), entry.get('file'), entry.get('time'))
+
+
+def _write_history(entries):
+    with open(HISTORY_FILE, 'w', encoding='utf-8') as file:
+        for entry in entries:
+            file.write(json.dumps(entry, ensure_ascii=False) + '\n')
+
+
+def _delete_audio_file(entry):
+    if not entry.get('file'):
+        return
+    file_path = os.path.join(OUTPUT_DIR, entry['file'])
+    if os.path.exists(file_path):
+        os.remove(file_path)
+    base = os.path.splitext(file_path)[0]
+    for ext in ('.jpg', '.jpeg', '.png'):
+        sidecar = base + ext
+        if os.path.exists(sidecar):
+            os.remove(sidecar)
+
+
+def block_download(entry):
+    """Delete the audio file but keep the history row (blocked) and archive entry."""
+    _delete_audio_file(entry)
+    entries = read_history()
+    key = _entry_key(entry)
+    for index, existing in enumerate(entries):
+        if _entry_key(existing) == key:
+            entries[index] = {**existing, 'blocked': True}
+            break
+    _write_history(entries)
+
+
 def delete_download(entry):
-    """Remove the audio file, its history entry, and its archive entry
-    so the song can be downloaded again."""
-    if entry.get('file'):
-        file_path = os.path.join(OUTPUT_DIR, entry['file'])
-        if os.path.exists(file_path):
-            os.remove(file_path)
+    """Remove the audio file, history entry, and archive entry so the song can be downloaded again."""
+    _delete_audio_file(entry)
     if entry.get('id'):
         remove_from_archive(entry['id'])
-    remaining = [e for e in read_history() if e != entry]
-    with open(HISTORY_FILE, 'w', encoding='utf-8') as file:
-        for e in remaining:
-            file.write(json.dumps(e, ensure_ascii=False) + '\n')
+    remaining = [e for e in read_history() if _entry_key(e) != _entry_key(entry)]
+    _write_history(remaining)
+
+
+def purge_history_entry(entry):
+    """Drop a blocked history row and clear the archive so the track can be fetched again."""
+    if entry.get('id'):
+        remove_from_archive(entry['id'])
+    remaining = [e for e in read_history() if _entry_key(e) != _entry_key(entry)]
+    _write_history(remaining)
 
 
 def remove_from_archive(track_id):

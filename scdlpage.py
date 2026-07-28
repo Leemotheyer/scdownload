@@ -8,8 +8,6 @@ import storage
 
 storage.init()
 
-SCHEDULE_HOURS = 12
-
 GRADIENT_TEXT = ('background: linear-gradient(to right, #ff8800, #ff3300); '
                  '-webkit-background-clip: text; -webkit-text-fill-color: transparent;')
 INNER_CARD = 'w-full no-shadow border-[2px] rounded-xl'
@@ -106,7 +104,12 @@ async def on_download_song(link_input):
 
 async def scheduled_download_loop():
     while True:
-        await asyncio.sleep(SCHEDULE_HOURS * 3600)
+        settings = storage.read_settings()
+        interval = settings['schedule_hours'] * 3600 if settings['schedule_enabled'] else 300
+        await asyncio.sleep(interval)
+        settings = storage.read_settings()
+        if not settings['schedule_enabled']:
+            continue
         if not storage.read_artists():
             continue
         if not downloader.try_acquire():
@@ -175,6 +178,17 @@ def on_clear_token():
     ui.notify('Token removed', color='positive')
 
 
+def on_save_settings(format_select, schedule_enabled, schedule_hours, playlist_subfolders):
+    storage.save_settings({
+        'audio_format': format_select.value,
+        'schedule_enabled': schedule_enabled.value,
+        'schedule_hours': schedule_hours.value,
+        'playlist_subfolders': playlist_subfolders.value,
+    })
+    schedule_blurb.refresh()
+    ui.notify('Settings saved', color='positive')
+
+
 # --- refreshable sections ---
 
 @ui.refreshable
@@ -200,6 +214,17 @@ def token_status():
         with ui.row().classes('items-center gap-1'):
             ui.icon('info', color='warning')
             ui.label('No token saved - downloads work fine, but original-quality files are unavailable')
+
+
+@ui.refreshable
+def schedule_blurb():
+    settings = storage.read_settings()
+    if settings['schedule_enabled']:
+        ui.label(
+            f'New songs are also downloaded automatically every {settings["schedule_hours"]} hours'
+        ).classes('text-xs opacity-60')
+    else:
+        ui.label('Automatic artist downloads are disabled (see Settings)').classes('text-xs opacity-60')
 
 
 @ui.refreshable
@@ -231,6 +256,8 @@ def file_list():
 
 # --- page layout ---
 
+_ui_settings = storage.read_settings()
+
 ui.colors(primary='#ff8800', secondary='#ff3300', accent='#ff3300')
 
 ui.query('.nicegui-content').classes('p-2 sm:p-4')
@@ -250,8 +277,7 @@ with ui.card().classes('w-full max-w-5xl mx-auto border-[2px] rounded-xl p-3 sm:
                 ui.button(icon='add', on_click=lambda: on_add_artist(artist_input)).props('round dense')
             download_buttons.append(
                 ui.button('Download all artists', icon='download', on_click=on_download_all).classes('w-full'))
-            ui.label(f'New songs are also downloaded automatically every {SCHEDULE_HOURS} hours') \
-                .classes('text-xs opacity-60')
+            schedule_blurb()
 
         with ui.column().classes('w-full gap-2'):
             with ui.card().classes(INNER_CARD).style(INNER_BORDER):
@@ -271,6 +297,40 @@ with ui.card().classes('w-full max-w-5xl mx-auto border-[2px] rounded-xl p-3 sm:
             ui.label('Download History').classes('text-2xl font-bold').style(GRADIENT_TEXT)
             ui.button(icon='refresh', on_click=lambda: file_list.refresh()).props('flat round dense')
         file_list()
+
+    with ui.card().classes(INNER_CARD + ' mt-3 sm:mt-4').style(INNER_BORDER):
+        ui.label('Settings').classes('text-2xl font-bold').style(GRADIENT_TEXT)
+        with ui.column().classes('w-full gap-3'):
+            format_select = ui.select(
+                {'m4a': 'M4A (AAC, default)', 'mp3': 'MP3', 'wav': 'WAV'},
+                value=_ui_settings['audio_format'],
+                label='Download format',
+            ).classes('w-full').props('dense outlined')
+            schedule_enabled = ui.checkbox(
+                'Automatic artist downloads',
+                value=_ui_settings['schedule_enabled'],
+            )
+            schedule_hours = ui.number(
+                'Download interval (hours)',
+                value=_ui_settings['schedule_hours'],
+                min=1,
+                max=168,
+                step=1,
+            ).classes('w-full').props('dense outlined')
+            playlist_subfolders = ui.checkbox(
+                'Save playlists in subfolders',
+                value=_ui_settings['playlist_subfolders'],
+            )
+            ui.label(
+                'Format applies to new downloads only. WAV files are larger; MP3 and M4A use '
+                'SoundCloud streams. With an auth token, originals may still be used when allowed.'
+            ).classes('text-xs opacity-60')
+            ui.button(
+                'Save settings',
+                icon='save',
+                on_click=lambda: on_save_settings(
+                    format_select, schedule_enabled, schedule_hours, playlist_subfolders),
+            ).props('dense')
 
     with ui.card().classes(INNER_CARD + ' mt-3 sm:mt-4').style(INNER_BORDER):
         ui.label('SoundCloud Account (optional)').classes('text-2xl font-bold').style(GRADIENT_TEXT)

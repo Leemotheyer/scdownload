@@ -12,6 +12,16 @@ ARTISTS_FILE = os.path.join(DATA_DIR, 'artists.json')
 HISTORY_FILE = os.path.join(DATA_DIR, 'download_history.jsonl')
 TOKEN_FILE = os.path.join(DATA_DIR, 'auth_token.txt')
 ARCHIVE_FILE = os.path.join(DATA_DIR, 'scdl_archive.txt')
+SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
+
+DEFAULT_SETTINGS = {
+    'audio_format': 'm4a',
+    'schedule_hours': 12,
+    'schedule_enabled': True,
+    'playlist_subfolders': True,
+}
+
+VALID_AUDIO_FORMATS = ('m4a', 'mp3', 'wav')
 
 
 def init():
@@ -152,6 +162,47 @@ def remove_from_archive(track_id):
         for line in lines:
             if line.strip() != f'soundcloud {track_id}':
                 file.write(line)
+
+
+# --- app settings ---
+
+def read_settings():
+    settings = dict(DEFAULT_SETTINGS)
+    if os.path.exists(SETTINGS_FILE):
+        with open(SETTINGS_FILE, encoding='utf-8') as file:
+            stored = json.load(file)
+        if isinstance(stored, dict):
+            settings.update(stored)
+    if settings.get('audio_format') not in VALID_AUDIO_FORMATS:
+        settings['audio_format'] = DEFAULT_SETTINGS['audio_format']
+    try:
+        settings['schedule_hours'] = int(settings.get('schedule_hours', DEFAULT_SETTINGS['schedule_hours']))
+    except (TypeError, ValueError):
+        settings['schedule_hours'] = DEFAULT_SETTINGS['schedule_hours']
+    settings['schedule_hours'] = max(1, min(168, settings['schedule_hours']))
+    settings['schedule_enabled'] = bool(settings.get('schedule_enabled', True))
+    settings['playlist_subfolders'] = bool(settings.get('playlist_subfolders', True))
+    return settings
+
+
+def save_settings(settings):
+    normalized = read_settings()
+    if 'audio_format' in settings:
+        fmt = settings['audio_format']
+        if fmt in VALID_AUDIO_FORMATS:
+            normalized['audio_format'] = fmt
+    if 'schedule_hours' in settings:
+        try:
+            normalized['schedule_hours'] = max(1, min(168, int(settings['schedule_hours'])))
+        except (TypeError, ValueError):
+            pass
+    if 'schedule_enabled' in settings:
+        normalized['schedule_enabled'] = bool(settings['schedule_enabled'])
+    if 'playlist_subfolders' in settings:
+        normalized['playlist_subfolders'] = bool(settings['playlist_subfolders'])
+    with open(SETTINGS_FILE, 'w', encoding='utf-8') as file:
+        json.dump(normalized, file, indent=2)
+    return normalized
 
 
 # --- auth token ---

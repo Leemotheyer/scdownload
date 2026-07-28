@@ -136,6 +136,22 @@ def _strip_album_prefix(rel_path):
     return os.path.join(folder, new_stem + ext)
 
 
+def _scdl_settings_args():
+    """Extra scdl CLI flags from user settings (format, playlists, yt-dlp)."""
+    settings = storage.read_settings()
+    args = []
+    audio_format = settings['audio_format']
+    yt_dlp_args = ['--convert-thumbnails', 'jpg']
+    if audio_format == 'mp3':
+        args.append('--onlymp3')
+    elif audio_format == 'wav':
+        yt_dlp_args.extend(['-x', '--audio-format', 'wav'])
+    if not settings['playlist_subfolders']:
+        args.append('--no-playlist-folder')
+    args.extend(['--yt-dlp-args', ' '.join(yt_dlp_args)])
+    return args
+
+
 def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
     """Run scdl, log new files to the history, and detect auth-token failures.
 
@@ -153,7 +169,7 @@ def run_scdl(args, source, progress_base=0.0, progress_span=1.0):
                '--download-archive', storage.ARCHIVE_FILE,
                '--name-format', '%(uploader)s - %(title)s.%(ext)s',
                '--playlist-name-format', '%(uploader)s - %(title)s.%(ext)s',
-               '--yt-dlp-args', '--convert-thumbnails jpg']
+               *_scdl_settings_args()]
     token = storage.read_token()
     if token:
         command += ['--auth-token', token]
